@@ -22,6 +22,8 @@ public sealed partial class MainWindow
     /// <summary>Input events go over their own connection, so they never wait behind the window's requests.</summary>
     private readonly LightSyncClient _inputClient = new();
     private List<TriggerInfo> _triggers = [];
+    /// <summary>Running apps were last reported to the service (a list that may still hold some).</summary>
+    private bool _appsReported;
     /// <summary>False once the service said it doesn't know the trigger methods (an older lightsyncd).</summary>
     private bool _triggersSupported = true;
     /// <summary>What to listen for; read on the listener thread.</summary>
@@ -172,8 +174,15 @@ public sealed partial class MainWindow
     {
         if (watched.Count == 0)
         {
+            // The last app trigger was turned off or deleted: tell the service once that none run.
+            if (_appsReported)
+            {
+                await _client.SetAppsAsync([]);
+                _appsReported = false;
+            }
             return;
         }
+        _appsReported = true;
         var running = await Task.Run(() =>
         {
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -465,15 +474,32 @@ public sealed partial class MainWindow
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        header.Children.Add(new Border
+        var icon = new Border
         {
             Width = 48,
             Height = 48,
             CornerRadius = new CornerRadius(10),
-            Background = Res(_editingNew || t.Enabled ? "AccentFillColorDefaultBrush" : "ControlStrongFillColorDisabledBrush"),
             VerticalAlignment = VerticalAlignment.Top,
             Child = new FontIcon { Glyph = _editingNew ? "\uE710" : SourceGlyph(t.SourceKind), FontSize = 22, Foreground = Res("TextOnAccentFillColorPrimaryBrush") },
-        });
+        };
+        header.Children.Add(icon);
+        // The icon and the On / Off chip follow the switch (without building the pane again, which would
+        // drop an edit in progress).
+        var status = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 3, 10, 4), MinHeight = 24 };
+        void ShowStatus()
+        {
+            icon.Background = Res(_editingNew || t.Enabled ? "AccentFillColorDefaultBrush" : "ControlStrongFillColorDisabledBrush");
+            status.Background = Res(t.Enabled ? "SystemFillColorSuccessBackgroundBrush" : "SubtleFillColorSecondaryBrush");
+            status.Child = new TextBlock
+            {
+                Text = t.Enabled ? "On" : "Off",
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                Foreground = Res(t.Enabled ? "SystemFillColorSuccessBrush" : "TextFillColorSecondaryBrush"),
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.NoWrap,
+            };
+        }
+        ShowStatus();
         var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
         titles.Children.Add(new TextBlock { Text = _editingNew ? "New trigger" : TriggerName(t), Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"], TextTrimming = TextTrimming.CharacterEllipsis });
         titles.Children.Add(new TextBlock { Text = _editingNew ? "Name it, pick what sets it off, then an effect and the devices that show it." : Describe(t), Style = caption, Foreground = secondary, TextWrapping = TextWrapping.Wrap });
@@ -488,9 +514,7 @@ public sealed partial class MainWindow
                 Child = new TextBlock { Text = text, Style = caption, Foreground = Res(fg), VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.NoWrap },
             };
             var chips = new WrapPanel { Spacing = 6, Margin = new Thickness(0, 4, 0, 0) };
-            chips.Children.Add(t.Enabled
-                ? Chip("On", "SystemFillColorSuccessBackgroundBrush", "SystemFillColorSuccessBrush")
-                : Chip("Off", "SubtleFillColorSecondaryBrush", "TextFillColorSecondaryBrush"));
+            chips.Children.Add(status);
             chips.Children.Add(Chip($"Priority #{_triggers.FindIndex(x => x.Id == t.Id) + 1}", "SubtleFillColorSecondaryBrush", "TextFillColorSecondaryBrush"));
             chips.Children.Add(Chip(t.Targets.Count == 0 ? "All devices" : t.Targets.Count == 1 ? "1 target" : $"{t.Targets.Count} targets", "SubtleFillColorSecondaryBrush", "TextFillColorSecondaryBrush"));
             titles.Children.Add(chips);
@@ -510,20 +534,25 @@ public sealed partial class MainWindow
                 }
                 Safe("turning a trigger on or off", async () =>
                 {
-                    t.Enabled = on.IsOn;
+                    var want = on.IsOn;
+                    // Only on / off changes: what the service has now, not an older copy of the trigger.
+                    var saved = _triggers.FirstOrDefault(x => x.Id == t.Id) ?? t;
+                    var change = TriggerInfo.FromJson(saved.ToJson())!;
+                    change.Enabled = want;
                     try
                     {
-                        await _client.SaveTriggerAsync(t);
+                        await _client.SaveTriggerAsync(change);
                     }
                     catch (Exception e) when (Errors.Expected(e))
                     {
-                        t.Enabled = !on.IsOn;
                         syncing = true;
                         on.IsOn = t.Enabled;
                         syncing = false;
                         ShowNotice(InfoBarSeverity.Error, "Could not change the trigger", Explain(e));
                         return;
                     }
+                    t.Enabled = want;
+                    ShowStatus();
                     await LoadTriggersAsync(); // listen (or stop listening) right away
                 });
             };

@@ -1369,7 +1369,9 @@ public sealed partial class MainWindow
             {
                 Id = t.Id,
                 Name = name.Text.Trim(),
-                Enabled = t.Enabled,
+                // On / off as the header's switch has it now (it changes the trigger, not this copy):
+                // Save must not turn a trigger that was just turned off back on.
+                Enabled = existing?.Enabled ?? t.Enabled,
                 Source = src,
                 Action = act,
                 Targets = targets,

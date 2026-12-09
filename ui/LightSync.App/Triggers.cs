@@ -502,7 +502,8 @@ public sealed partial class MainWindow
         ShowStatus();
         var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
         titles.Children.Add(new TextBlock { Text = _editingNew ? "New trigger" : TriggerName(t), Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"], TextTrimming = TextTrimming.CharacterEllipsis });
-        titles.Children.Add(new TextBlock { Text = _editingNew ? "Name it, pick what sets it off, then an effect and the devices that show it." : Describe(t), Style = caption, Foreground = secondary, TextWrapping = TextWrapping.Wrap });
+        var summary = new TextBlock { Text = _editingNew ? "Name it, pick what sets it off, then an effect and the devices that show it." : Describe(t), Style = caption, Foreground = secondary, TextWrapping = TextWrapping.Wrap };
+        titles.Children.Add(summary);
         if (!_editingNew)
         {
             Border Chip(string text, string bg, string fg) => new()
@@ -553,6 +554,7 @@ public sealed partial class MainWindow
                     }
                     t.Enabled = want;
                     ShowStatus();
+                    summary.Text = Describe(t);
                     await LoadTriggersAsync(); // listen (or stop listening) right away
                 });
             };

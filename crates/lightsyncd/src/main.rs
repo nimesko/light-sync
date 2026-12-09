@@ -842,10 +842,65 @@ fn led_map(c: &lightsync_openrgb::Controller) -> rpc::LedMap {
                     }
                 }
             }
+            let end = (start + n).min(pos.len());
+            standard_layout(&c.led_names, &mut pos, start..end);
         }
         start += n;
     }
     rpc::LedMap { names: c.led_names.clone(), pos }
+}
+
+/// Where a key sits on a full-size keyboard (US / ISO), in the columns and rows OpenRGB's keyboard
+/// grids use: Escape at (0, 0), the arrows under the Insert / Home / Page Up block, the number pad
+/// from column 17. By OpenRGB's key name, without "Key: ".
+fn standard_key(name: &str) -> Option<(f32, f32)> {
+    const ROWS: [&[(&str, u8)]; 6] = [
+        &[("Escape", 0), ("F1", 2), ("F2", 3), ("F3", 4), ("F4", 5), ("F5", 6), ("F6", 7), ("F7", 8), ("F8", 9), ("F9", 10),
+          ("F10", 11), ("F11", 12), ("F12", 13), ("Print Screen", 14), ("Scroll Lock", 15), ("Pause/Break", 16)],
+        &[("`", 0), ("1", 1), ("2", 2), ("3", 3), ("4", 4), ("5", 5), ("6", 6), ("7", 7), ("8", 8), ("9", 9), ("0", 10),
+          ("-", 11), ("=", 12), ("Backspace", 13), ("Insert", 14), ("Home", 15), ("Page Up", 16), ("Num Lock", 17),
+          ("Number Pad /", 18), ("Number Pad *", 19), ("Number Pad -", 20)],
+        &[("Tab", 0), ("Q", 1), ("W", 2), ("E", 3), ("R", 4), ("T", 5), ("Y", 6), ("U", 7), ("I", 8), ("O", 9), ("P", 10),
+          ("[", 11), ("]", 12), ("\\ (ANSI)", 13), ("\\", 13), ("Delete", 14), ("End", 15), ("Page Down", 16),
+          ("Number Pad 7", 17), ("Number Pad 8", 18), ("Number Pad 9", 19), ("Number Pad +", 20)],
+        &[("Caps Lock", 0), ("A", 1), ("S", 2), ("D", 3), ("F", 4), ("G", 5), ("H", 6), ("J", 7), ("K", 8), ("L", 9),
+          (";", 10), ("'", 11), ("#", 12), ("# (ISO)", 12), ("Enter", 13), ("Enter (ISO)", 13), ("Number Pad 4", 17),
+          ("Number Pad 5", 18), ("Number Pad 6", 19)],
+        &[("Left Shift", 0), ("\\ (ISO)", 1), ("Z", 2), ("X", 3), ("C", 4), ("V", 5), ("B", 6), ("N", 7), ("M", 8),
+          (",", 9), (".", 10), ("/", 11), ("Right Shift", 13), ("Up Arrow", 15), ("Number Pad 1", 17), ("Number Pad 2", 18),
+          ("Number Pad 3", 19), ("Number Pad Enter", 20)],
+        &[("Left Control", 0), ("Left Windows", 1), ("Left Alt", 2), ("Space", 6), ("Right Alt", 10), ("Right Fn", 11),
+          ("Right Windows", 11), ("Menu", 12), ("Context", 12), ("Right Control", 13), ("Left Arrow", 14), ("Down Arrow", 15),
+          ("Right Arrow", 16), ("Number Pad 0", 17), ("Number Pad .", 19)],
+    ];
+    let name = name.strip_prefix("Key: ").unwrap_or(name);
+    ROWS.iter()
+        .enumerate()
+        .find_map(|(row, keys)| keys.iter().find(|(k, _)| *k == name).map(|&(_, col)| (col as f32, row as f32)))
+}
+
+/// Some keyboards' grids in OpenRGB put a row out of step (on the Razer Deathstalker V2, Backspace
+/// and everything right of it sit one column too far right, so Insert isn't above Delete). Where a
+/// zone's grid is a keyboard (most of its keys have a known place), every known key goes to its
+/// place on a full-size keyboard; the others keep the grid's, unless that spot is a known key's.
+fn standard_layout(names: &[String], pos: &mut [Option<(f32, f32)>], zone: std::ops::Range<usize>) {
+    let placed: Vec<usize> = zone.filter(|&i| pos[i].is_some()).collect();
+    let known = placed.iter().filter(|&&i| names.get(i).is_some_and(|n| standard_key(n).is_some())).count();
+    if placed.len() < 20 || known * 5 < placed.len() * 4 {
+        return; // not a keyboard grid (or not one this table knows): leave it as it is
+    }
+    let mut taken = vec![];
+    for &i in &placed {
+        if let Some(p) = names.get(i).and_then(|n| standard_key(n)) {
+            pos[i] = Some(p);
+            taken.push(p);
+        }
+    }
+    for &i in &placed {
+        if names.get(i).and_then(|n| standard_key(n)).is_none() && pos[i].is_some_and(|p| taken.contains(&p)) {
+            pos[i] = None; // its grid spot is a known key's: listed with the LEDs off the grid
+        }
+    }
 }
 
 #[cfg(test)]
@@ -911,6 +966,49 @@ mod tests {
         assert_eq!(average(&[]), Color::BLACK);
         assert_eq!(average(&[Color::new(255, 0, 0), Color::new(0, 0, 255)]), Color::new(128, 0, 128));
         assert_eq!(average(&[Color::new(10, 20, 30); 7]), Color::new(10, 20, 30));
+    }
+
+    #[test]
+    fn keyboard_grids_line_up_with_a_full_size_keyboard() {
+        // The Razer Deathstalker V2's grid in OpenRGB: Backspace and the keys right of it one column
+        // too far right on the number row.
+        let row1 = ["`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="];
+        let rest = ["Tab", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "[", "]", "\\ (ANSI)", "Delete"];
+        let mut names: Vec<String> = vec![];
+        let mut pos = vec![];
+        for (c, k) in row1.iter().enumerate() {
+            names.push(format!("Key: {k}"));
+            pos.push(Some((c as f32, 1.0)));
+        }
+        for (k, c) in [("Backspace", 14.0), ("Insert", 15.0), ("Home", 16.0), ("Page Up", 17.0), ("Num Lock", 18.0)] {
+            names.push(format!("Key: {k}"));
+            pos.push(Some((c, 1.0)));
+        }
+        for (c, k) in rest.iter().enumerate() {
+            names.push(format!("Key: {k}"));
+            pos.push(Some((c as f32, 2.0)));
+        }
+        // A key this table doesn't know, on a spot a known key now takes; and an LED off the grid.
+        names.push("Key: Logo".into());
+        pos.push(Some((13.0, 1.0)));
+        names.push("Underglow 1".into());
+        pos.push(None);
+        let n = names.len();
+        standard_layout(&names, &mut pos, 0..n);
+        let at = |k: &str| pos[names.iter().position(|x| x == &format!("Key: {k}")).unwrap()];
+        assert_eq!(at("Backspace"), Some((13.0, 1.0)));
+        assert_eq!(at("Insert"), Some((14.0, 1.0)));
+        assert_eq!(at("Insert").unwrap().0, at("Delete").unwrap().0, "Insert above Delete");
+        assert_eq!(at("Num Lock"), Some((17.0, 1.0)));
+        assert_eq!(at("Q"), Some((1.0, 2.0)));
+        assert_eq!(at("Logo"), None, "moved off the grid, not on top of Backspace");
+        assert_eq!(pos[n - 1], None);
+        // Not a keyboard: left alone.
+        let names: Vec<String> = (0..30).map(|i| format!("LED {i}")).collect();
+        let mut pos: Vec<_> = (0..30).map(|i| Some((i as f32, 0.0))).collect();
+        let before = pos.clone();
+        standard_layout(&names, &mut pos, 0..30);
+        assert_eq!(pos, before);
     }
 
     #[test]
